@@ -17,20 +17,27 @@ import simplebehav.SetupContext
 import simplebehav.SystemUnderTestBuilder
 
 class PlaywrightSetupContext(val page: Page) : SetupContext {
-    private val routes = mutableListOf<Pair<String, (Route) -> Unit>>()
-    private val scripts = mutableListOf<String>()
+    private val routes = ArrayDeque<Pair<String, (Route) -> Unit>>()
+    private val scripts = ArrayDeque<String>()
 
     fun mockRoute(pattern: String, handler: (Route) -> Unit) {
-        routes += pattern to handler
+        routes.addLast(pattern to handler)
     }
 
     fun addInitScript(script: String) {
-        scripts += script
+        scripts.addLast(script)
     }
 
     fun applyToPage() {
-        scripts.forEach { page.addInitScript(it) }
-        routes.forEach { (pattern, handler) -> page.route(pattern, handler) }
+        while (scripts.isNotEmpty()) {
+            page.addInitScript(scripts.first())
+            scripts.removeFirst()
+        }
+        while (routes.isNotEmpty()) {
+            val (pattern, handler) = routes.first()
+            page.route(pattern, handler)
+            routes.removeFirst()
+        }
     }
 }
 

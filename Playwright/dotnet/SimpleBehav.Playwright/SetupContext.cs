@@ -9,24 +9,32 @@ namespace SimpleBehav;
 public sealed class SetupContext : ISetupContext
 {
     private readonly IPage _page;
-    private readonly List<(string Pattern, Func<IRoute, Task> Handler)> _routeHandlers = [];
-    private readonly List<string> _initScripts = [];
+    private readonly Queue<(string Pattern, Func<IRoute, Task> Handler)> _routeHandlers = new();
+    private readonly Queue<string> _initScripts = new();
 
     public SetupContext(IPage page) => _page = page;
 
     public IPage Page => _page;
 
     public void MockRoute(string pattern, Func<IRoute, Task> handler) =>
-        _routeHandlers.Add((pattern, handler));
+        _routeHandlers.Enqueue((pattern, handler));
 
     public void AddInitScript(string script) =>
-        _initScripts.Add(script);
+        _initScripts.Enqueue(script);
 
     public async Task ApplyAsync()
     {
-        foreach (var script in _initScripts)
-            await _page.AddInitScriptAsync(script);
-        foreach (var (pattern, handler) in _routeHandlers)
+        while (_initScripts.Count > 0)
+        {
+            await _page.AddInitScriptAsync(_initScripts.Peek());
+            _initScripts.Dequeue();
+        }
+
+        while (_routeHandlers.Count > 0)
+        {
+            var (pattern, handler) = _routeHandlers.Peek();
             await _page.RouteAsync(pattern, route => handler(route));
+            _routeHandlers.Dequeue();
+        }
     }
 }

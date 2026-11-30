@@ -30,8 +30,15 @@ export class PlaywrightSetupContext implements SetupContext {
   }
 
   async applyToPage(): Promise<void> {
-    for (const script of this.scripts) await this.page.addInitScript(script);
-    for (const [pattern, handler] of this.routes) await this.page.route(pattern, handler);
+    while (this.scripts.length > 0) {
+      await this.page.addInitScript(this.scripts[0]);
+      this.scripts.shift();
+    }
+    while (this.routes.length > 0) {
+      const [pattern, handler] = this.routes[0];
+      await this.page.route(pattern, handler);
+      this.routes.shift();
+    }
   }
 }
 

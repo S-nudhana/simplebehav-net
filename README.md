@@ -113,6 +113,14 @@ selected scenario; selecting a scenario, or a step within it, loads that trace i
 Trace Viewer assets ship inside the artifact directory, so reports stay within the published
 site rather than sending trace data to an external service.
 
+In C#, Kotlin, and TypeScript, scenario names must resolve to unique artifact directories within
+each test process. Reusing a name, or using names such as `Order placed` and `Order-placed` that
+sanitize to the same path, fails the duplicate scenario with a naming error before context creation,
+tracing, or Given/When/Then steps, and preserves the first scenario's artifacts.
+Give parameterized cases distinct scenario names or variants.
+Files left by earlier processes do not count as duplicates. Separate test processes must use
+separate output directories.
+
 ### Living documentation
 
 `simplebehav-gen` turns the test source into one screen. Point it at a directory of C#, Kotlin, or

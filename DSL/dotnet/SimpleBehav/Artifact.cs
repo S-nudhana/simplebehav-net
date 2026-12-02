@@ -82,6 +82,9 @@ internal static class ArtifactJson
 
 public sealed class ArtifactEmitter
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> ClaimedPaths =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     private readonly string _id = Guid.NewGuid().ToString();
     private readonly long _startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private readonly List<ArtifactStep> _steps = [];
@@ -105,15 +108,29 @@ public sealed class ArtifactEmitter
     /// Writes bundle.json and cucumber.json to
     /// &lt;outDir&gt;/&lt;suite&gt;/&lt;scenario&gt;/ and returns the scenario directory.
     /// </summary>
-    public async Task<string> EmitAsync(ArtifactBundle bundle, string outDir, string[] suitePath)
+    public async Task<string> EmitAsync(ArtifactBundle bundle, string outDir, string[] suitePath) =>
+        await EmitClaimedAsync(bundle, ClaimPath(bundle.Title, outDir, suitePath), suitePath);
+
+    internal static string ClaimPath(string title, string outDir, string[] suitePath)
     {
-        var slug = ArtifactJson.Slug(bundle.Title);
-        var dir = Path.Combine(outDir, Path.Combine(suitePath), slug);
+        var fullPath = Path.GetFullPath(Path.Combine(outDir, Path.Combine(suitePath), ArtifactJson.Slug(title)));
+        if (!ClaimedPaths.TryAdd(fullPath, title))
+        {
+            throw new InvalidOperationException(
+                $"[simplebehav] Scenario name collision: \"{title}\" conflicts with \"{ClaimedPaths[fullPath]}\". " +
+                $"Both resolve to artifact path \"{fullPath}\". Use a unique scenario name or variant.");
+        }
+        return fullPath;
+    }
+
+    internal async Task<string> EmitClaimedAsync(ArtifactBundle bundle, string dir, string[] suitePath)
+    {
         Directory.CreateDirectory(dir);
 
         var json = JsonSerializer.Serialize(bundle, ArtifactJson.Options);
         await File.WriteAllTextAsync(Path.Combine(dir, "bundle.json"), json);
-        await File.WriteAllTextAsync(Path.Combine(dir, "cucumber.json"), ToCucumberJson(bundle, suitePath, slug));
+        await File.WriteAllTextAsync(Path.Combine(dir, "cucumber.json"),
+            ToCucumberJson(bundle, suitePath, ArtifactJson.Slug(bundle.Title)));
         return dir;
     }
 

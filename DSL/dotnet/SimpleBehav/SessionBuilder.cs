@@ -111,6 +111,7 @@ internal sealed class ScenarioRunner
 
     internal async Task ExecuteAsync(IReadOnlyList<(string Label, IAssertion Assertion)> assertions)
     {
+        var dir = ArtifactEmitter.ClaimPath(_scenarioName, _outDir, _suitePath);
         var emitter = new ArtifactEmitter(_scenarioName);
         var status = "pass";
         string? failureMessage = null;
@@ -139,7 +140,7 @@ internal sealed class ScenarioRunner
         }
 
         var bundle = emitter.Build(status);
-        var dir = await emitter.EmitAsync(bundle, _outDir, _suitePath);
+        await emitter.EmitClaimedAsync(bundle, dir, _suitePath);
 
         var tracePath = Path.Combine(dir, "trace.zip");
         if (_adapter is IScenarioTrace traceStop)

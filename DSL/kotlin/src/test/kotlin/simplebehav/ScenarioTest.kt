@@ -145,6 +145,92 @@ class ScenarioTest {
         assertTrue(mobile != desktop)
         assertTrue(mobile.length <= 80)
     }
+
+    @Test
+    fun duplicateNamesFailBeforeExecutionAndPreserveFailedScenarioArtifacts() = runBlocking {
+        for (duplicateTitle in listOf("Order placed", "Order-placed")) {
+            val out = Files.createTempDirectory("simplebehav-collision")
+            val suite = listOf("suite")
+            val first = ScenarioRunner(out.toString(), suite, "Order placed", FailureRecordingBuilder())
+            first.setWhen("place order") { throw AssertionError("order rejected") }
+            assertFailsWith<AssertionError> { first.execute(emptyList()) }
+            val dir = out.resolve("suite/order-placed")
+            val original = listOf("bundle.json", "cucumber.json", "trace.zip").associateWith {
+                Files.readAllBytes(dir.resolve(it)).toList()
+            }
+            val originalReport = Files.readString(out.resolve("suite/index.html"))
+
+            val adapter = FailureRecordingBuilder()
+            val duplicate = ScenarioRunner(out.resolve(".").toString(), suite, duplicateTitle, adapter)
+            duplicate.addSetup(setup("duplicate setup") {})
+            duplicate.setWhen("duplicate action") { adapter.effects += "action" }
+            val assertion = object : Assertion {
+                override val label = "duplicate assertion"
+                override suspend fun run(context: SetupContext) {
+                    adapter.effects += "assertion"
+                }
+            }
+            val failure = assertFailsWith<IllegalStateException> {
+                duplicate.execute(listOf(assertion.label to assertion))
+            }
+
+            assertEquals(emptyList(), adapter.effects)
+
+            assertTrue(failure.message!!.contains("Scenario name collision"))
+            assertTrue(failure.message!!.contains("\"$duplicateTitle\""))
+            assertTrue(failure.message!!.contains("\"Order placed\""))
+            assertTrue(failure.message!!.contains(dir.toAbsolutePath().normalize().toString()))
+            for ((name, bytes) in original) {
+                assertEquals(bytes, Files.readAllBytes(dir.resolve(name)).toList())
+            }
+            assertEquals(originalReport, Files.readString(out.resolve("suite/index.html")))
+        }
+    }
+
+    @Test
+    fun artifactsLeftByPreviousProcessesDoNotCountAsDuplicateNames() {
+        val out = Files.createTempDirectory("simplebehav-previous-run")
+        val dir = Files.createDirectories(out.resolve("suite/order-placed"))
+        Files.writeString(dir.resolve("bundle.json"), "previous run")
+        val emitter = ArtifactEmitter("Order placed")
+        val bundle = emitter.build("pass")
+
+        emitter.emit(bundle, emitter.claim(out.toString(), listOf("suite")), listOf("suite"))
+
+        val written = Json.decodeFromString<ArtifactBundle>(Files.readString(dir.resolve("bundle.json")))
+        assertEquals(bundle, written)
+    }
+
+    @Test
+    fun concurrentDuplicateNamesHaveExactlyOneWriter() {
+        val out = Files.createTempDirectory("simplebehav-concurrent-collision")
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val start = java.util.concurrent.CountDownLatch(1)
+        try {
+            val attempts = listOf("Order placed", "Order-placed").map { title ->
+                executor.submit(java.util.concurrent.Callable {
+                    start.await()
+                    val emitter = ArtifactEmitter(title)
+                    runCatching {
+                        val dir = emitter.claim(out.toString(), listOf("suite"))
+                        emitter.emit(emitter.build("pass"), dir, listOf("suite"))
+                    }
+                })
+            }
+            start.countDown()
+            val results = attempts.map { it.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+            assertEquals(1, results.count { it.isSuccess })
+            val failure = results.single { it.isFailure }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue(failure.message!!.contains("Scenario name collision"))
+            val written = Json.decodeFromString<ArtifactBundle>(
+                Files.readString(results.single { it.isSuccess }.getOrThrow().resolve("bundle.json")),
+            )
+            assertTrue(written.title in listOf("Order placed", "Order-placed"))
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 }
 
 private fun readSuitePage(root: java.nio.file.Path): String {
@@ -175,11 +261,16 @@ private class FailureRecordingBuilder(
     private val setupFailure: Throwable? = null,
 ) : SystemUnderTestBuilder, ScenarioTrace {
     var viewerEnsured = false
+    val effects = mutableListOf<String>()
     private val context = object : SetupContext {}
 
     override suspend fun initialize() = Unit
-    override fun createContext(): SetupContext = context
+    override fun createContext(): SetupContext {
+        effects += "context"
+        return context
+    }
     override suspend fun apply(context: SetupContext, setup: Setup) {
+        effects += "setup"
         setupFailure?.let { throw it }
     }
 
@@ -187,12 +278,16 @@ private class FailureRecordingBuilder(
         error("This test does not construct page objects")
 
     override suspend fun dispose() = Unit
-    override suspend fun startTrace() = Unit
+    override suspend fun startTrace() {
+        effects += "start trace"
+    }
     override suspend fun stopTrace(tracePath: Path) {
+        effects += "stop trace"
         Files.writeString(tracePath, "recorded trace")
     }
 
     override fun ensureViewer(artifactsRoot: Path) {
+        effects += "ensure viewer"
         viewerEnsured = true
     }
 }

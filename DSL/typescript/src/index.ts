@@ -147,6 +147,7 @@ class ScenarioRunner {
 
   async execute(assertions: Array<[string, Assertion]>): Promise<void> {
     const emitter = new ArtifactEmitter(this.scenarioName);
+    const dir = emitter.claim(this.outDir, this.suite);
     let status = "pass";
     let failureMessage: string | undefined;
     const context = this.adapter.createContext();
@@ -163,7 +164,7 @@ class ScenarioRunner {
     }
 
     const bundle = emitter.build(status);
-    const dir = await emitter.emit(bundle, this.outDir, this.suite);
+    await emitter.emit(bundle, dir, this.suite);
     const suiteDir = path.dirname(dir);
     const traceViewerBase = `${"../".repeat(this.suite.length)}trace-viewer/index.html`;
     await writeSuiteReport(suiteDir, this.suite[this.suite.length - 1] ?? "suite", traceViewerBase);
@@ -201,6 +202,7 @@ function isTrace(adapter: SystemUnderTestBuilder): adapter is SystemUnderTestBui
 }
 
 class ArtifactEmitter {
+  private static readonly claimedPaths = new Map<string, string>();
   private readonly id = randomUUID();
   private readonly startedAt = Date.now();
   private readonly steps: ArtifactStep[] = [];
@@ -222,12 +224,22 @@ class ArtifactEmitter {
     };
   }
 
-  async emit(bundle: ArtifactBundle, outDir: string, suite: string[]): Promise<string> {
-    const dir = path.join(outDir, ...suite, slug(bundle.title));
+  claim(outDir: string, suite: string[]): string {
+    const claimedPath = path.resolve(path.join(outDir, ...suite, slug(this.title)));
+    const originalTitle = ArtifactEmitter.claimedPaths.get(claimedPath);
+    if (originalTitle !== undefined) {
+      throw new Error(
+        `[simplebehav] Scenario name collision: "${this.title}" conflicts with "${originalTitle}". Both resolve to artifact path "${claimedPath}". Use a unique scenario name or variant.`,
+      );
+    }
+    ArtifactEmitter.claimedPaths.set(claimedPath, this.title);
+    return claimedPath;
+  }
+
+  async emit(bundle: ArtifactBundle, dir: string, suite: string[]): Promise<void> {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, "bundle.json"), `${JSON.stringify(bundle, null, 2)}\n`);
     await writeFile(path.join(dir, "cucumber.json"), `${JSON.stringify(cucumber(bundle, suite, slug(bundle.title)), null, 2)}\n`);
-    return dir;
   }
 }
 

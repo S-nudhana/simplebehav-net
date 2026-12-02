@@ -98,6 +98,7 @@ internal class ScenarioRunner(
 
     suspend fun execute(assertions: List<Pair<String, Assertion>>) {
         val emitter = ArtifactEmitter(scenarioName)
+        val dir = emitter.claim(outDir, suitePath)
         var status = "pass"
         var failureMessage: String? = null
         var failure: Throwable? = null
@@ -120,7 +121,7 @@ internal class ScenarioRunner(
         }
 
         val bundle = emitter.build(status)
-        val dir = emitter.emit(bundle, outDir, suitePath)
+        emitter.emit(bundle, dir, suitePath)
         val suiteDir = dir.parent ?: error("[simplebehav] scenario directory has no suite parent")
         val traceViewerBase = "../".repeat(suitePath.size) + "trace-viewer/index.html"
         SuiteReporter.write(suiteDir, suitePath.last(), traceViewerBase)

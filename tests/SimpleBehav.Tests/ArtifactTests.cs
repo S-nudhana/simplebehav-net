@@ -97,4 +97,271 @@ public class ArtifactTests
 
         Directory.Delete(tmp, recursive: true);
     }
+
+    [TestCase("Place order", "Place order")]
+    [TestCase("Place order!", "Place order?")]
+    public async Task EmitAsync_CollidingTitles_RejectsDuplicateAndPreservesFirstArtifacts(
+        string originalTitle, string duplicateTitle)
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var first = new ArtifactEmitter(originalTitle);
+            var dir = await first.EmitAsync(first.Build("fail"), tmp, ["CheckoutTests"]);
+            var bundlePath = Path.Combine(dir, "bundle.json");
+            var cucumberPath = Path.Combine(dir, "cucumber.json");
+            var originalBundle = await File.ReadAllTextAsync(bundlePath);
+            var originalCucumber = await File.ReadAllTextAsync(cucumberPath);
+            var duplicate = new ArtifactEmitter(duplicateTitle);
+
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await duplicate.EmitAsync(duplicate.Build("pass"), tmp, ["CheckoutTests"]));
+
+            Assert.That(error!.Message, Is.EqualTo(
+                $"[simplebehav] Scenario name collision: \"{duplicateTitle}\" conflicts with \"{originalTitle}\". " +
+                $"Both resolve to artifact path \"{Path.GetFullPath(dir)}\". Use a unique scenario name or variant."));
+            Assert.That(await File.ReadAllTextAsync(bundlePath), Is.EqualTo(originalBundle));
+            Assert.That(await File.ReadAllTextAsync(cucumberPath), Is.EqualTo(originalCucumber));
+        }
+        finally
+        {
+            Directory.Delete(tmp, recursive: true);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task EmitAsync_RepeatedEmission_RejectsSameNormalizedPath(bool useRelativeAlias)
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var emitter = new ArtifactEmitter("Place order");
+            var bundle = emitter.Build("pass");
+            var dir = await emitter.EmitAsync(bundle, tmp, ["CheckoutTests"]);
+            var duplicateRoot = useRelativeAlias
+                ? Path.Combine(Path.GetRelativePath(Environment.CurrentDirectory, tmp), ".")
+                : tmp;
+
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await emitter.EmitAsync(bundle, duplicateRoot, ["CheckoutTests"]));
+
+            Assert.That(error!.Message, Does.Contain($"artifact path \"{Path.GetFullPath(dir)}\""));
+        }
+        finally
+        {
+            Directory.Delete(tmp, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task EmitAsync_ExistingFilesFromPreviousRun_DoNotClaimPath()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var dir = Path.Combine(tmp, "CheckoutTests", "place-order");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(dir, "bundle.json"), "previous bundle");
+            await File.WriteAllTextAsync(Path.Combine(dir, "cucumber.json"), "previous cucumber");
+            var emitter = new ArtifactEmitter("Place order");
+            var bundle = emitter.Build("pass");
+
+            var emittedDir = await emitter.EmitAsync(bundle, tmp, ["CheckoutTests"]);
+
+            Assert.That(emittedDir, Is.EqualTo(dir));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(dir, "bundle.json")),
+                Does.Contain(bundle.Id).And.Contain("\"title\": \"Place order\""));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(dir, "cucumber.json")),
+                Does.Contain(bundle.Id).And.Contain("\"name\": \"Place order\""));
+        }
+        finally
+        {
+            Directory.Delete(tmp, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task EmitAsync_SameTitleInDifferentDirectories_IsAllowed()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        try
+        {
+            var emitter = new ArtifactEmitter("Place order");
+            var bundle = emitter.Build("pass");
+            var first = await emitter.EmitAsync(bundle, tmp, ["CheckoutTests"]);
+            var otherSuite = await emitter.EmitAsync(bundle, tmp, ["BookingTests"]);
+            var otherRoot = await emitter.EmitAsync(bundle, Path.Combine(tmp, "other-run"), ["CheckoutTests"]);
+
+            Assert.That(new[] { first, otherSuite, otherRoot }, Is.Unique);
+            foreach (var dir in new[] { first, otherSuite, otherRoot })
+                Assert.That(File.Exists(Path.Combine(dir, "bundle.json")), Is.True);
+        }
+        finally
+        {
+            Directory.Delete(tmp, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task EmitAsync_ConcurrentCollisions_OnlyOneScenarioWritesArtifacts()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<(string Title, string? Dir, InvalidOperationException? Error)> Emit(string title)
+        {
+            await start.Task;
+            var emitter = new ArtifactEmitter(title);
+            try
+            {
+                var dir = await emitter.EmitAsync(emitter.Build("pass"), tmp, ["CheckoutTests"]);
+                return (title, dir, null);
+            }
+            catch (InvalidOperationException error)
+            {
+                return (title, null, error);
+            }
+        }
+
+        try
+        {
+            var pending = Enumerable.Range(0, 16)
+                .Select(index => Emit("Place order" + new string('!', index)))
+                .ToArray();
+            start.SetResult(true);
+            var results = await Task.WhenAll(pending);
+
+            Assert.That(results.Count(result => result.Error is null), Is.EqualTo(1));
+            var winner = results.Single(result => result.Error is null);
+            foreach (var loser in results.Where(result => result.Error is not null))
+            {
+                Assert.That(loser.Error!.Message, Is.EqualTo(
+                    $"[simplebehav] Scenario name collision: \"{loser.Title}\" conflicts with \"{winner.Title}\". " +
+                    $"Both resolve to artifact path \"{Path.GetFullPath(winner.Dir!)}\". Use a unique scenario name or variant."));
+            }
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(winner.Dir!, "bundle.json")),
+                Does.Contain($"\"title\": \"{winner.Title}\""));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(winner.Dir!, "cucumber.json")),
+                Does.Contain($"\"name\": \"{winner.Title}\""));
+        }
+        finally
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, recursive: true);
+        }
+    }
+
+    [TestCase(null)]
+    [TestCase("context")]
+    [TestCase("trace")]
+    [TestCase("action")]
+    public async Task Scenario_CollisionRejectsBeforeAnyEffects_EvenAfterFailure(string? firstFailure)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var adapter = new RecordingAdapter(effects, firstFailure);
+
+        Task Run(string title, string output) =>
+            Spec.FromTestMethod(title, adapter, output, "CheckoutTests.cs")
+                .Given(Setup.Create("order ready", () => { }))
+                .When<object>("place order", _ =>
+                {
+                    effects.Add("action");
+                    if (firstFailure == "action") throw new InvalidOperationException("action failed");
+                })
+                .Then("order placed", new RecordingAssertion(effects));
+
+        Dictionary<string, string> Snapshot() => Directory.Exists(root)
+            ? Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, path => Convert.ToBase64String(File.ReadAllBytes(path)))
+            : new Dictionary<string, string>();
+
+        try
+        {
+            if (firstFailure is null)
+                await Run("Place order!", root);
+            else
+                Assert.ThrowsAsync<InvalidOperationException>(async () => await Run("Place order!", root));
+
+            Assert.That(effects, Does.Contain("context"));
+            if (firstFailure is null)
+                Assert.That(effects, Is.EqualTo(new[]
+                {
+                    "context", "trace start", "setup", "construct", "action", "assertion",
+                    "trace stop", "viewer",
+                }));
+            var originalFiles = Snapshot();
+            if (firstFailure is null or "action")
+                Assert.That(originalFiles.Keys.Select(Path.GetFileName),
+                    Does.Contain("bundle.json").And.Contain("cucumber.json").And.Contain("trace.zip"));
+            effects.Clear();
+
+            var alias = Path.Combine(Path.GetRelativePath(Environment.CurrentDirectory, root), ".");
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await Run("Place order?", alias));
+
+            Assert.That(error!.Message, Does.StartWith(
+                "[simplebehav] Scenario name collision: \"Place order?\" conflicts with \"Place order!\"."));
+            Assert.That(effects, Is.Empty);
+            Assert.That(Snapshot(), Is.EquivalentTo(originalFiles));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class RecordingContext : ISetupContext { }
+
+    private sealed class RecordingAdapter(List<string> effects, string? failure) :
+        ISystemUnderTestBuilder, IScenarioTrace
+    {
+        public Task InitializeAsync() => Task.CompletedTask;
+        public Task DisposeAsync() => Task.CompletedTask;
+
+        public ISetupContext CreateContext()
+        {
+            effects.Add("context");
+            if (failure == "context") throw new InvalidOperationException("context failed");
+            return new RecordingContext();
+        }
+
+        public Task ApplyAsync(ISetupContext context, ISetup setup)
+        {
+            effects.Add("setup");
+            return Task.CompletedTask;
+        }
+
+        public T Construct<T>(ISetupContext context) where T : class
+        {
+            effects.Add("construct");
+            return (T)new object();
+        }
+
+        public Task StartTraceAsync()
+        {
+            effects.Add("trace start");
+            if (failure == "trace") throw new InvalidOperationException("trace failed");
+            return Task.CompletedTask;
+        }
+
+        public Task StopTraceAsync(string tracePath)
+        {
+            effects.Add("trace stop");
+            return File.WriteAllTextAsync(tracePath, "first trace");
+        }
+
+        public void EnsureViewer(string artifactsRoot) => effects.Add("viewer");
+    }
+
+    private sealed class RecordingAssertion(List<string> effects) : IAssertion
+    {
+        public string Label => "order placed";
+
+        public Task RunAsync(ISetupContext context)
+        {
+            effects.Add("assertion");
+            return Task.CompletedTask;
+        }
+    }
 }

@@ -113,63 +113,6 @@ selected scenario; selecting a scenario, or a step within it, loads that trace i
 Trace Viewer assets ship inside the artifact directory, so reports stay within the published
 site rather than sending trace data to an external service.
 
-In C#, Kotlin, and TypeScript, scenario names must resolve to unique artifact directories within
-each test process. Reusing a name, or using names such as `Order placed` and `Order-placed` that
-sanitize to the same path, fails the duplicate scenario with a naming error before context creation,
-tracing, or Given/When/Then steps, and preserves the first scenario's artifacts.
-Give parameterized cases distinct scenario names or variants.
-Files left by earlier processes do not count as duplicates. Separate test processes must use
-separate output directories.
-
-### Validate a scenario list before execution
-
-Use `Spec.RunScenariosAsync` in C#, or `Spec.runScenarios` in Kotlin and TypeScript, to validate
-the complete list before its first scenario executes. Each `ScenarioDefinition` supplies a name,
-an optional variant, and a deferred builder. The builder receives a `GivenToken` and returns the
-completed `ThenToken` chain. Build from that token rather than calling `Scenario()` again.
-
-For example, with a `BuildOrderScenario` function that builds your order scenario:
-
-```csharp
-await Spec.RunScenariosAsync([
-    new ScenarioDefinition("Order placed", BuildOrderScenario, Variant: "USD"),
-    new ScenarioDefinition("Order placed", BuildOrderScenario, Variant: "EUR"),
-]);
-```
-
-The Kotlin equivalent uses a builder named `buildOrderScenario`:
-
-```kotlin
-Spec.runScenarios(listOf(
-    ScenarioDefinition("Order placed", variant = "USD", build = ::buildOrderScenario),
-    ScenarioDefinition("Order placed", variant = "EUR", build = ::buildOrderScenario),
-))
-```
-
-In TypeScript:
-
-```typescript
-await Spec.runScenarios([
-  { name: "Order placed", variant: "USD", build: buildOrderScenario },
-  { name: "Order placed", variant: "EUR", build: buildOrderScenario },
-]);
-```
-
-Configure `Spec` before running a nonempty list. All entries use the captured adapter, output
-directory, and suite. An explicit variant takes precedence over the configured variant resolver.
-Names and variants must be available before execution.
-
-Validation uses the same normalized artifact paths as standalone scenarios. A duplicate anywhere
-in the list rejects the entire list before any builder, shared scenario defaults, context, trace,
-or step runs. Existing artifacts remain unchanged, and failed validation reserves no paths.
-After validation succeeds, scenarios execute sequentially in list order and stop on the first
-execution failure. Reserved paths remain owned by that list, including entries not reached after
-a failure. An empty list does nothing.
-
-This preflight covers the supplied list, not arbitrary tests discovered separately by NUnit,
-JUnit, or another test runner. Standalone scenarios retain the per-execution collision check
-described above. Test-runner setup that happens before this API call is outside its scope.
-
 ### Living documentation
 
 `simplebehav-gen` turns the test source into one screen. Point it at a directory of C#, Kotlin, or

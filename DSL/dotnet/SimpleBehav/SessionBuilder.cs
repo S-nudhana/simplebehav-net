@@ -88,16 +88,20 @@ internal sealed class ScenarioRunner
     private readonly string[] _suitePath;
     private readonly string _scenarioName;
     private readonly ISystemUnderTestBuilder _adapter;
+    private readonly string? _reservedPath;
+    private int _executed;
     private readonly List<ISetup> _setups = [];
     private string _whenLabel = string.Empty;
     private Func<ISetupContext, Task>? _whenFn;
 
-    internal ScenarioRunner(string outDir, string[] suitePath, string scenarioName, ISystemUnderTestBuilder adapter)
+    internal ScenarioRunner(string outDir, string[] suitePath, string scenarioName, ISystemUnderTestBuilder adapter,
+        string? reservedPath = null)
     {
         _outDir = outDir;
         _suitePath = suitePath;
         _scenarioName = scenarioName;
         _adapter = adapter;
+        _reservedPath = reservedPath;
     }
 
     internal void AddSetup(ISetup setup) => _setups.Add(setup);
@@ -111,7 +115,9 @@ internal sealed class ScenarioRunner
 
     internal async Task ExecuteAsync(IReadOnlyList<(string Label, IAssertion Assertion)> assertions)
     {
-        var dir = ArtifactEmitter.ClaimPath(_scenarioName, _outDir, _suitePath);
+        if (_reservedPath is not null && Interlocked.Exchange(ref _executed, 1) != 0)
+            throw new InvalidOperationException("[simplebehav] A reserved scenario can only execute once.");
+        var dir = _reservedPath ?? ArtifactEmitter.ClaimPath(_scenarioName, _outDir, _suitePath);
         var emitter = new ArtifactEmitter(_scenarioName);
         var status = "pass";
         string? failureMessage = null;
@@ -208,6 +214,7 @@ internal sealed class ScenarioRunner
 public sealed class ThenToken
 {
     private readonly ScenarioRunner _runner;
+    internal ScenarioRunner Runner => _runner;
     private readonly List<(string Label, IAssertion Assertion)> _assertions = [];
 
     internal ThenToken(ScenarioRunner runner, string label, IAssertion assertion)
@@ -288,6 +295,8 @@ public sealed class GivenToken
 }
 
 // ─── Entry point ──────────────────────────────────────────────────────────────
+public sealed record ScenarioDefinition(string Name, Func<GivenToken, ThenToken> Build, string? Variant = null);
+
 
 /// <summary>
 /// Static entry point. Configure once at class level; optionally override per scenario.
@@ -333,6 +342,45 @@ public static class Spec
         _defaultAdapter = builder;
         _outDir = outDir;
         if (!string.IsNullOrWhiteSpace(projectName)) _projectName = projectName;
+    }
+
+    public static async Task RunScenariosAsync(
+        IEnumerable<ScenarioDefinition> scenarios, [CallerFilePath] string sourceFile = "")
+    {
+        ArgumentNullException.ThrowIfNull(scenarios);
+        var entries = scenarios.ToArray();
+        if (entries.Length == 0) return;
+        foreach (var entry in entries)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            ArgumentNullException.ThrowIfNull(entry.Name);
+            ArgumentNullException.ThrowIfNull(entry.Build);
+        }
+
+        var adapter = _defaultAdapter
+            ?? throw new InvalidOperationException("[simplebehav] Call Spec.Configure(builder, outDir) before using Spec.FromTestMethod().");
+        var outDir = _outDir!;
+        var suitePath = ArtifactJson.SuitePath(_projectName, sourceFile);
+        var configure = ConfigureScenario;
+        var resolveVariant = ResolveVariant;
+        var variant = entries.Any(entry => entry.Variant is null) ? resolveVariant?.Invoke() : null;
+        var titles = entries.Select(entry =>
+        {
+            var selected = entry.Variant ?? variant;
+            return selected is null ? entry.Name : $"{entry.Name}[{selected}]";
+        }).ToArray();
+        var paths = ArtifactEmitter.ClaimPaths(titles, outDir, suitePath);
+
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var runner = new ScenarioRunner(outDir, suitePath, titles[i], adapter, paths[i]);
+            var token = new GivenToken(runner);
+            var configured = configure is null ? token : configure(token);
+            var result = entries[i].Build(configured);
+            if (result is null || result.Runner != runner)
+                throw new InvalidOperationException("[simplebehav] Scenario build must return a token from the provided scenario.");
+            await result;
+        }
     }
 
     /// <summary>

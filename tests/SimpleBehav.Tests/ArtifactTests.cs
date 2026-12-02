@@ -3,6 +3,7 @@ using SimpleBehav.Reporter;
 
 namespace SimpleBehav.Tests;
 
+[NonParallelizable]
 public class ArtifactTests
 {
     [Test]
@@ -307,6 +308,298 @@ public class ArtifactTests
         }
         finally
         {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestCase("Place order", "Place order")]
+    [TestCase("Place order!", "Place order?")]
+    public async Task RunScenariosAsync_LateCollisionHasNoEffectsAndDoesNotReserveEarlierEntries(
+        string first, string duplicate)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = token => { effects.Add("defaults"); return token; };
+            Spec.ResolveVariant = null;
+            ScenarioDefinition Entry(string title) => new(title, token =>
+            {
+                effects.Add("build");
+                return token.When<object>("place order", _ => effects.Add("action"))
+                    .Then("order placed", new RecordingAssertion(effects));
+            });
+
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await Spec.RunScenariosAsync([Entry("first"), Entry(first), Entry(duplicate)], "Checkout.cs"));
+
+            Assert.That(error!.Message, Does.Contain($"\"{duplicate}\" conflicts with \"{first}\""));
+            Assert.That(effects, Is.Empty);
+            Assert.That(Directory.Exists(root), Is.False);
+            await Spec.RunScenariosAsync([Entry("first"), Entry(first)], "Checkout.cs");
+            Assert.That(effects.Count(effect => effect == "action"), Is.EqualTo(2));
+            Assert.That(File.Exists(Path.Combine(root, "BatchTests", "Checkout", "first", "bundle.json")), Is.True);
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_RunsInOrderWithCapturedVariantsAndIndependentPaths()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var otherRoot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        var resolverCalls = 0;
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = token => { effects.Add("defaults"); return token; };
+            Spec.ResolveVariant = () => { resolverCalls++; return "mobile"; };
+            ScenarioDefinition Entry(string label, string? variant = null) => new("Order", token =>
+            {
+                effects.Add("build " + label);
+                return token.When<object>("place order", _ => effects.Add("action " + label))
+                    .Then("order placed", new RecordingAssertion(effects));
+            }, variant);
+
+            await Spec.RunScenariosAsync([Entry("one"), Entry("two", "desktop")], "Checkout.cs");
+            Assert.That(resolverCalls, Is.EqualTo(1));
+            Assert.That(effects.Where(effect => effect.StartsWith("build") || effect.StartsWith("action")),
+                Is.EqualTo(new[] { "build one", "action one", "build two", "action two" }));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(root, "BatchTests", "Checkout", "ordermobile", "bundle.json")),
+                Does.Contain("\"title\": \"Order[mobile]\""));
+            Assert.That(await File.ReadAllTextAsync(Path.Combine(root, "BatchTests", "Checkout", "orderdesktop", "bundle.json")),
+                Does.Contain("\"title\": \"Order[desktop]\""));
+            await Spec.RunScenariosAsync([Entry("suite")], "Other.cs");
+            Spec.Configure(new RecordingAdapter(effects, null), otherRoot, "BatchTests");
+            await Spec.RunScenariosAsync([Entry("root")], "Checkout.cs");
+            Assert.That(File.Exists(Path.Combine(root, "BatchTests", "Other", "ordermobile", "bundle.json")), Is.True);
+            Assert.That(File.Exists(Path.Combine(otherRoot, "BatchTests", "Checkout", "ordermobile", "bundle.json")), Is.True);
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (Directory.Exists(otherRoot)) Directory.Delete(otherRoot, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_StandaloneCollisionPreservesFilesAndLeavesEarlierPathFree()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        try
+        {
+            Spec.ConfigureScenario = null;
+            Spec.ResolveVariant = null;
+            var adapter = new RecordingAdapter(effects, null);
+            Spec.Configure(adapter, root, "BatchTests");
+            await Spec.FromTestMethod("Order!", adapter, root, "Checkout.cs")
+                .When<object>("place order", _ => effects.Add("action"))
+                .Then("order placed", new RecordingAssertion(effects));
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, File.ReadAllBytes);
+            effects.Clear();
+            ScenarioDefinition Entry(string name) => new(name, token =>
+            {
+                effects.Add("build");
+                return token.When<object>("place order", _ => effects.Add("action"))
+                    .Then("order placed", new RecordingAssertion(effects));
+            });
+
+            Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await Spec.RunScenariosAsync([Entry("Earlier"), Entry("Order?")], "Checkout.cs"));
+            Assert.That(effects, Is.Empty);
+            foreach (var file in files)
+                Assert.That(File.ReadAllBytes(file.Key), Is.EqualTo(file.Value));
+            await Spec.RunScenariosAsync([Entry("Earlier")], "Checkout.cs");
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_ConcurrentBatchesReserveAllOrNothing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        using var start = new ManualResetEventSlim();
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = null;
+            Spec.ResolveVariant = null;
+            ScenarioDefinition Entry(string name) => new(name, token =>
+                token.When<object>("place order", _ => { }).Then("order placed", new RecordingAssertion(effects)));
+            async Task<bool> Run(string unique)
+            {
+                start.Wait();
+                try
+                {
+                    await Spec.RunScenariosAsync([Entry(unique), Entry("shared")], "Checkout.cs");
+                    return true;
+                }
+                catch (InvalidOperationException) { return false; }
+            }
+            var first = Task.Run(() => Run("first"));
+            var second = Task.Run(() => Run("second"));
+            start.Set();
+            var outcomes = await Task.WhenAll(first, second);
+            Assert.That(outcomes.Count(value => value), Is.EqualTo(1));
+            var loser = outcomes[0] ? "second" : "first";
+            await Spec.RunScenariosAsync([Entry(loser)], "Checkout.cs");
+            Assert.That(File.Exists(Path.Combine(root, "BatchTests", "Checkout", loser, "bundle.json")), Is.True);
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_ConcurrentStandaloneEmitterSharesAtomicReservation()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        using var start = new ManualResetEventSlim();
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = null;
+            Spec.ResolveVariant = null;
+            ScenarioDefinition Entry(string name) => new(name, token =>
+                token.When<object>("place order", _ => { }).Then("order placed", new RecordingAssertion(effects)));
+            var batch = Task.Run(async () =>
+            {
+                start.Wait();
+                try
+                {
+                    await Spec.RunScenariosAsync([Entry("unique"), Entry("shared")], "Checkout.cs");
+                    return true;
+                }
+                catch (InvalidOperationException) { return false; }
+            });
+            var standalone = Task.Run(async () =>
+            {
+                start.Wait();
+                var emitter = new ArtifactEmitter("shared");
+                try
+                {
+                    await emitter.EmitAsync(emitter.Build("pass"), root, ["BatchTests", "Checkout"]);
+                    return true;
+                }
+                catch (InvalidOperationException) { return false; }
+            });
+            start.Set();
+            var outcomes = await Task.WhenAll(batch, standalone);
+            Assert.That(outcomes.Count(value => value), Is.EqualTo(1));
+            if (!outcomes[0])
+                await Spec.RunScenariosAsync([Entry("unique")], "Checkout.cs");
+            Assert.That(File.Exists(Path.Combine(root, "BatchTests", "Checkout", "unique", "bundle.json")), Is.True);
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_FailureRetainsReservationsForLaterEntries()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = null;
+            Spec.ResolveVariant = null;
+            ScenarioDefinition Entry(string name, bool fail = false) => new(name, token =>
+            {
+                effects.Add("build " + name);
+                return token.When<object>("place order", _ =>
+                    {
+                        if (fail) throw new InvalidOperationException("failed");
+                    })
+                    .Then("order placed", new RecordingAssertion(effects));
+            });
+            Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await Spec.RunScenariosAsync([Entry("first", true), Entry("later")], "Checkout.cs"));
+            Assert.That(effects, Does.Not.Contain("build later"));
+            effects.Clear();
+            Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await Spec.RunScenariosAsync([Entry("later")], "Checkout.cs"));
+            Assert.That(effects, Is.Empty);
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunScenariosAsync_EmptyInvalidAndRepeatedTokenBehaveSafely()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var effects = new List<string>();
+        var oldConfigure = Spec.ConfigureScenario;
+        var oldResolver = Spec.ResolveVariant;
+        ThenToken? retained = null;
+        try
+        {
+            Spec.Configure(new RecordingAdapter(effects, null), root, "BatchTests");
+            Spec.ConfigureScenario = token => { effects.Add("defaults"); return token; };
+            Spec.ResolveVariant = () => { effects.Add("resolver"); return null; };
+            await Spec.RunScenariosAsync([], "Checkout.cs");
+            Assert.That(effects, Is.Empty);
+            ScenarioDefinition Entry(string name) => new(name, token =>
+                retained = token.When<object>("place order", _ => effects.Add("action"))
+                    .Then("order placed", new RecordingAssertion(effects)));
+            Assert.ThrowsAsync<ArgumentNullException>(async () =>
+                await Spec.RunScenariosAsync([Entry("valid"), new ScenarioDefinition("invalid", null!)], "Checkout.cs"));
+            Assert.That(effects, Is.Empty);
+            await Spec.RunScenariosAsync([Entry("valid")], "Checkout.cs");
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, File.ReadAllBytes);
+            effects.Clear();
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await retained!);
+            Assert.That(effects, Is.Empty);
+            foreach (var file in files)
+                Assert.That(File.ReadAllBytes(file.Key), Is.EqualTo(file.Value));
+        }
+        finally
+        {
+            Spec.ConfigureScenario = oldConfigure;
+            Spec.ResolveVariant = oldResolver;
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }

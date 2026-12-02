@@ -1,6 +1,14 @@
 package simplebehav
 
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.reflect.KClass
+
+data class ScenarioDefinition(
+    val name: String,
+    val variant: String? = null,
+    val build: (GivenToken) -> ThenToken,
+)
 
 /**
  * Entry point. Call [scenario] inside a test after a runner integration has called [Spec.configure].
@@ -35,6 +43,32 @@ object Spec {
         val token = GivenToken(ScenarioRunner(outDir!!, suitePath, scenarioName, builder))
         return configureScenario?.invoke(token) ?: token
     }
+
+    suspend fun runScenarios(scenarios: List<ScenarioDefinition>) {
+        val entries = scenarios.toList()
+        if (entries.isEmpty()) return
+
+        val builder = adapter ?: error("[simplebehav] Call Spec.configure(builder, outDir) before scenario().")
+        val output = outDir!!
+        val suitePath = ArtifactPaths.suitePath(projectName, testClass)
+        val resolver = resolveVariant
+        val configure = configureScenario
+        val defaultVariant = if (entries.any { it.variant == null }) resolver?.invoke() else null
+        val titles = entries.map { entry ->
+            val variant = entry.variant ?: defaultVariant
+            if (variant == null) entry.name else "${entry.name}[$variant]"
+        }
+        val paths = ArtifactPaths.reserve(output, suitePath, titles)
+        entries.forEachIndexed { index, entry ->
+            val runner = ScenarioRunner(output, suitePath, titles[index], builder, paths[index])
+            val token = GivenToken(runner)
+            val configured = configure?.invoke(token) ?: token
+            check(configured.runner === runner) { "[simplebehav] configureScenario must return the provided scenario token." }
+            val result = entry.build(configured)
+            check(result.runner === runner) { "[simplebehav] Scenario build must use the provided scenario token." }
+            result.run()
+        }
+    }
 }
 
 class GivenToken internal constructor(@PublishedApi internal val runner: ScenarioRunner) {
@@ -60,7 +94,7 @@ class WhenToken @PublishedApi internal constructor(private val runner: ScenarioR
 }
 
 class ThenToken internal constructor(
-    private val runner: ScenarioRunner,
+    internal val runner: ScenarioRunner,
     label: String,
     assertion: Assertion,
 ) {
@@ -81,10 +115,12 @@ internal class ScenarioRunner(
     private val scenarioName: String,
     @PublishedApi
     internal val adapter: SystemUnderTestBuilder,
+    private val reservedPath: Path? = null,
 ) {
     private val setups = mutableListOf<Setup>()
     private var whenLabel: String = ""
     private var whenFn: (suspend (SetupContext) -> Unit)? = null
+    private val executed = AtomicBoolean(false)
 
     fun addSetup(setup: Setup) {
         setups += setup
@@ -97,8 +133,11 @@ internal class ScenarioRunner(
     }
 
     suspend fun execute(assertions: List<Pair<String, Assertion>>) {
+        if (reservedPath != null) {
+            check(executed.compareAndSet(false, true)) { "[simplebehav] A reserved scenario can only run once." }
+        }
         val emitter = ArtifactEmitter(scenarioName)
-        val dir = emitter.claim(outDir, suitePath)
+        val dir = reservedPath ?: emitter.claim(outDir, suitePath)
         var status = "pass"
         var failureMessage: String? = null
         var failure: Throwable? = null

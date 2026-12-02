@@ -7,6 +7,9 @@ import { readFile } from "node:fs/promises";
 import {
   type Assertion,
   type Constructable,
+  type GivenToken,
+  type ScenarioDefinition,
+  type ThenToken,
   type SetupContext,
   type SystemUnderTestBuilder,
   Spec,
@@ -288,6 +291,200 @@ test("running the same scenario token twice rejects the second emission", async 
 
   assert.deepEqual(await readFile(file), originalBundle);
 });
+
+for (const [first, last] of [["Repeated", "Repeated"], ["Repeated!", "Repeated?"]]) {
+  test(`batch rejects late collision between "${first}" and "${last}" before any work`, async () => {
+    const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+    const adapter = new CollisionRecordingBuilder();
+    const calls: string[] = [];
+    Spec.configure(adapter, out, "sample");
+    Spec.suite = ["sample", "Scenario"];
+    Spec.resolveVariant = undefined;
+    Spec.configureScenario = (token) => { calls.push("configure"); return token; };
+    const build = (token: GivenToken) => {
+      calls.push("build");
+      return batchScenario(token, "action", calls);
+    };
+    const dir = path.resolve(out, "sample", "Scenario", slug(first));
+    await assert.rejects(Spec.runScenarios([
+      { name: "Unique", build },
+      { name: first, build },
+      { name: last, build },
+    ]), {
+      message: `[simplebehav] Scenario name collision: "${last}" conflicts with "${first}". Both resolve to artifact path "${dir}". Use a unique scenario name or variant.`,
+    });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(adapter.calls, []);
+    assert.deepEqual(await readdir(out), []);
+
+    Spec.configureScenario = undefined;
+    await Spec.runScenarios([{ name: "Unique", build }, { name: first, build }]);
+    assert.deepEqual(calls, ["build", "action", "assertion", "build", "action", "assertion"]);
+    assert.equal((await findBundles(out)).length, 2);
+  });
+}
+
+test("batch captures entries and configuration and executes in order with distinct variants", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const otherOut = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const calls: string[] = [];
+  const adapter = new CollisionRecordingBuilder();
+  const otherAdapter = new CollisionRecordingBuilder();
+  const suite = ["sample", "Scenario"];
+  Spec.configure(adapter, out, "sample");
+  Spec.suite = suite;
+  Spec.resolveVariant = () => { calls.push("resolve"); return "default"; };
+  Spec.configureScenario = (token) => { calls.push("configure"); return token; };
+  const entries: ScenarioDefinition[] = [
+    { name: "Item", variant: "one", build: (token) => {
+      calls.push("first build");
+      entries[1].name = "Changed";
+      entries[1].build = () => { throw new Error("changed build"); };
+      suite[1] = "Changed";
+      Spec.configure(otherAdapter, otherOut, "other");
+      Spec.configureScenario = () => { throw new Error("changed configure"); };
+      return batchScenario(token, "first", calls);
+    } },
+    { name: "Item", build: (token) => { calls.push("second build"); return batchScenario(token, "second", calls); } },
+  ];
+  await Spec.runScenarios(entries);
+  assert.deepEqual(calls, ["resolve", "configure", "first build", "first", "assertion", "configure", "second build", "second", "assertion"]);
+  for (const [title, action] of [["Item[one]", "first"], ["Item[default]", "second"]]) {
+    const bundle = JSON.parse(await readFile(path.join(out, "sample", "Scenario", slug(title), "bundle.json"), "utf8"));
+    assert.equal(bundle.title, title);
+    assert.equal(bundle.steps[0].label, action);
+  }
+  assert.deepEqual(otherAdapter.calls, []);
+  assert.deepEqual(await readdir(otherOut), []);
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+});
+
+test("empty and malformed batches have no side effects or reservations", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const adapter = new CollisionRecordingBuilder();
+  Spec.configure(adapter, out, "sample");
+  Spec.suite = ["sample", "Scenario"];
+  let resolved = 0;
+  Spec.resolveVariant = () => { resolved++; return undefined; };
+  Spec.configureScenario = () => { throw new Error("unexpected configure"); };
+  Spec.adapter = undefined;
+  Spec.outDir = undefined;
+  await Spec.runScenarios([]);
+  Spec.configure(adapter, out, "sample");
+  const build = (token: GivenToken) => batchScenario(token, "action", []);
+  await assert.rejects(Spec.runScenarios([{ name: "Valid", build }, { name: "", build }]));
+  await assert.rejects(Spec.runScenarios([{ name: "Valid", build }, { name: "Invalid", build: null as never }]));
+  assert.equal(resolved, 0);
+  assert.deepEqual(adapter.calls, []);
+  assert.deepEqual(await readdir(out), []);
+  Spec.configureScenario = undefined;
+  await Spec.runScenarios([{ name: "Valid", build }]);
+  assert.equal(resolved, 1);
+  Spec.resolveVariant = undefined;
+});
+
+test("batch collision with a standalone claim preserves artifacts and leaves other paths free", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  Spec.configure(new RecordingBuilder(), out, "sample");
+  Spec.suite = ["sample", "Scenario"];
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+  await recordedScenario("Existing!", "original").run();
+  const dir = path.join(out, "sample", "Scenario", "existing");
+  const files = [path.join(dir, "bundle.json"), path.join(dir, "cucumber.json"), path.join(path.dirname(dir), "index.html")];
+  const before = await Promise.all(files.map((file) => readFile(file)));
+  const adapter = new CollisionRecordingBuilder();
+  const calls: string[] = [];
+  Spec.configure(adapter, out, "sample");
+  const build = (token: GivenToken) => batchScenario(token, "new", calls);
+  await assert.rejects(Spec.runScenarios([{ name: "Free", build }, { name: "Existing?", build }]), /Scenario name collision/);
+  assert.deepEqual(adapter.calls, []);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await Promise.all(files.map((file) => readFile(file))), before);
+  await Spec.runScenarios([{ name: "Free", build }]);
+});
+
+test("concurrent conflicting batches leave no partial loser claims", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  Spec.configure(new RecordingBuilder(), out, "sample");
+  Spec.suite = ["sample", "Scenario"];
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+  const calls: string[] = [];
+  const build = (token: GivenToken) => batchScenario(token, "action", calls);
+  const results = await Promise.allSettled([
+    Spec.runScenarios([{ name: "Winner", build }, { name: "Shared!", build }]),
+    Spec.runScenarios([{ name: "Loser", build }, { name: "Shared?", build }]),
+  ]);
+  assert.equal(results[0].status, "fulfilled");
+  assert.equal(results[1].status, "rejected");
+  assert.deepEqual(calls, ["action", "assertion", "action", "assertion"]);
+  await Spec.runScenarios([{ name: "Loser", build }]);
+  assert.equal((await findBundles(out)).length, 3);
+});
+
+test("pre-reserved token cannot execute twice or overwrite its artifact", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const adapter = new CollisionRecordingBuilder();
+  Spec.configure(adapter, out, "sample");
+  Spec.suite = ["sample", "Scenario"];
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+  let retained: ThenToken | undefined;
+  await Spec.runScenarios([{ name: "Once", build: (token) => {
+    retained = batchScenario(token, "first", []);
+    return retained;
+  } }]);
+  const file = path.join(out, "sample", "Scenario", "once", "bundle.json");
+  const before = await readFile(file);
+  const calls = [...adapter.calls];
+  await assert.rejects(retained!.run(), /already executed/);
+  assert.deepEqual(adapter.calls, calls);
+  assert.deepEqual(await readFile(file), before);
+});
+
+test("a failed batch retains reservations for entries not yet executed", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const adapter = new CollisionRecordingBuilder();
+  adapter.failContext = true;
+  Spec.configure(adapter, out, "sample");
+  Spec.suite = ["sample", "Scenario"];
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+  const build = (token: GivenToken) => batchScenario(token, "action", []);
+  await assert.rejects(Spec.runScenarios([{ name: "First", build }, { name: "Later", build }]), /first failure/);
+  const nextAdapter = new CollisionRecordingBuilder();
+  Spec.configure(nextAdapter, out, "sample");
+  await assert.rejects(Spec.runScenarios([{ name: "Later", build }]), /Scenario name collision/);
+  assert.deepEqual(nextAdapter.calls, []);
+  assert.deepEqual(await readdir(out), []);
+});
+
+test("identical batch titles are independent across suites and output roots", async () => {
+  const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  const otherOut = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+  Spec.configure(new RecordingBuilder(), out, "sample");
+  Spec.configureScenario = undefined;
+  Spec.resolveVariant = undefined;
+  const build = (token: GivenToken) => batchScenario(token, "action", []);
+  Spec.suite = ["sample", "One"];
+  await Spec.runScenarios([{ name: "Same", build }]);
+  Spec.suite = ["sample", "Two"];
+  await Spec.runScenarios([{ name: "Same", build }]);
+  Spec.configure(new RecordingBuilder(), otherOut, "sample");
+  Spec.suite = ["sample", "One"];
+  await Spec.runScenarios([{ name: "Same", build }]);
+  assert.equal((await findBundles(out)).length, 2);
+  assert.equal((await findBundles(otherOut)).length, 1);
+});
+
+function batchScenario(token: GivenToken, label: string, calls: string[]): ThenToken {
+  return token.when(label, Widget, () => { calls.push(label); }).then("observed", {
+    label: "observed",
+    async run() { calls.push("assertion"); },
+  });
+}
 
 function recordedScenario(name: string, label: string) {
   let observed: string | undefined;

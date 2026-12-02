@@ -82,8 +82,9 @@ internal static class ArtifactJson
 
 public sealed class ArtifactEmitter
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> ClaimedPaths =
+    private static readonly Dictionary<string, string> ClaimedPaths =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private static readonly object ClaimsLock = new();
 
     private readonly string _id = Guid.NewGuid().ToString();
     private readonly long _startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -111,16 +112,29 @@ public sealed class ArtifactEmitter
     public async Task<string> EmitAsync(ArtifactBundle bundle, string outDir, string[] suitePath) =>
         await EmitClaimedAsync(bundle, ClaimPath(bundle.Title, outDir, suitePath), suitePath);
 
-    internal static string ClaimPath(string title, string outDir, string[] suitePath)
+    internal static string ClaimPath(string title, string outDir, string[] suitePath) =>
+        ClaimPaths([title], outDir, suitePath)[0];
+
+    internal static string[] ClaimPaths(IReadOnlyList<string> titles, string outDir, string[] suitePath)
     {
-        var fullPath = Path.GetFullPath(Path.Combine(outDir, Path.Combine(suitePath), ArtifactJson.Slug(title)));
-        if (!ClaimedPaths.TryAdd(fullPath, title))
+        var paths = titles.Select(title =>
+            Path.GetFullPath(Path.Combine(outDir, Path.Combine(suitePath), ArtifactJson.Slug(title)))).ToArray();
+        lock (ClaimsLock)
         {
-            throw new InvalidOperationException(
-                $"[simplebehav] Scenario name collision: \"{title}\" conflicts with \"{ClaimedPaths[fullPath]}\". " +
-                $"Both resolve to artifact path \"{fullPath}\". Use a unique scenario name or variant.");
+            var pending = new Dictionary<string, string>(ClaimedPaths.Comparer);
+            for (var i = 0; i < titles.Count; i++)
+            {
+                if (ClaimedPaths.TryGetValue(paths[i], out var previous) ||
+                    pending.TryGetValue(paths[i], out previous))
+                    throw new InvalidOperationException(
+                        $"[simplebehav] Scenario name collision: \"{titles[i]}\" conflicts with \"{previous}\". " +
+                        $"Both resolve to artifact path \"{paths[i]}\". Use a unique scenario name or variant.");
+                pending.Add(paths[i], titles[i]);
+            }
+            foreach (var claim in pending)
+                ClaimedPaths.Add(claim.Key, claim.Value);
         }
-        return fullPath;
+        return paths;
     }
 
     internal async Task<string> EmitClaimedAsync(ArtifactBundle bundle, string dir, string[] suitePath)

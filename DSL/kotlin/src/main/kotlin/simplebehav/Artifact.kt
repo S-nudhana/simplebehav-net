@@ -14,7 +14,7 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 import kotlin.reflect.KClass
 
 @Serializable
@@ -45,7 +45,7 @@ private val artifactJson = Json {
 
 private val pretty = Json { prettyPrint = true }
 
-private val claimedArtifactPaths = ConcurrentHashMap<Path, String>()
+private val claimedArtifactPaths = mutableMapOf<Path, String>()
 
 internal object ArtifactPaths {
     fun slug(value: String): String {
@@ -64,6 +64,26 @@ internal object ArtifactPaths {
         val packages = testClass.java.packageName.split('.').filter { it.isNotEmpty() }.map(::segment)
         val file = segment(testClass.simpleName ?: "suite")
         return listOf(project) + packages + file
+    }
+
+    fun reserve(outDir: String, suitePath: List<String>, titles: List<String>): List<Path> {
+        val suiteDir = suitePath.fold(Path.of(outDir)) { path, segment -> path.resolve(segment) }
+        val paths = titles.map { title ->
+            suiteDir.resolve(slug(title)).toAbsolutePath().normalize()
+        }
+        synchronized(claimedArtifactPaths) {
+            val pending = LinkedHashMap<Path, String>()
+            paths.zip(titles).forEach { (path, title) ->
+                val previousTitle = pending[path] ?: claimedArtifactPaths[path]
+                check(previousTitle == null) {
+                    "[simplebehav] Scenario name collision: \"$title\" conflicts with \"$previousTitle\". " +
+                        "Both resolve to artifact path \"$path\". Use a unique scenario name or variant."
+                }
+                pending[path] = title
+            }
+            claimedArtifactPaths.putAll(pending)
+        }
+        return paths
     }
 
     private fun segment(value: String): String {
@@ -91,16 +111,8 @@ internal class ArtifactEmitter(private val title: String) {
         steps = steps.toList(),
     )
 
-    fun claim(outDir: String, suitePath: List<String>): Path {
-        val dir = suitePath.fold(Path.of(outDir)) { path, segment -> path.resolve(segment) }
-            .resolve(slug).toAbsolutePath().normalize()
-        val previousTitle = claimedArtifactPaths.putIfAbsent(dir, title)
-        check(previousTitle == null) {
-            "[simplebehav] Scenario name collision: \"$title\" conflicts with \"$previousTitle\". " +
-                "Both resolve to artifact path \"$dir\". Use a unique scenario name or variant."
-        }
-        return dir
-    }
+    fun claim(outDir: String, suitePath: List<String>): Path =
+        ArtifactPaths.reserve(outDir, suitePath, listOf(title)).single()
 
     /** Writes to the runner's claimed directory, then the runner refreshes the suite index.html. */
     fun emit(bundle: ArtifactBundle, dir: Path, suitePath: List<String>): Path {

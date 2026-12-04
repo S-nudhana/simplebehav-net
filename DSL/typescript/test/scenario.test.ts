@@ -492,6 +492,52 @@ test("pre-reserved token cannot execute twice or overwrite its artifact", async 
   assert.deepEqual(await readFile(file), before);
 });
 
+for (const foreignName of ["Foreign", "Expected"]) {
+  test(`batch rejects a token from another runner named "${foreignName}" without executing it`, async () => {
+    const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
+    const foreignOut = await mkdtemp(path.join(tmpdir(), "simplebehav-foreign-"));
+    const foreignAdapter = new CollisionRecordingBuilder();
+    const adapter = new CollisionRecordingBuilder();
+    const effects: string[] = [];
+    Spec.configure(foreignAdapter, foreignOut, "sample");
+    Spec.suite = ["sample", "Scenario"];
+    Spec.configureScenario = undefined;
+    Spec.resolveVariant = undefined;
+    const foreign = batchScenario(
+      Spec.scenario(foreignName).given(setup("foreign setup")),
+      "foreign action",
+      effects,
+    );
+    Spec.configure(adapter, out, "sample");
+    let laterBuilt = false;
+
+    await assert.rejects(Spec.runScenarios([
+      { name: "Expected", build: () => foreign },
+      { name: "Later", build: (token) => {
+        laterBuilt = true;
+        return batchScenario(token, "later action", effects);
+      } },
+    ]), Error);
+
+    assert.equal(laterBuilt, false);
+    assert.deepEqual(effects, []);
+    assert.deepEqual(foreignAdapter.calls, []);
+    assert.deepEqual(adapter.calls, []);
+    assert.deepEqual(await readdir(out), []);
+    assert.deepEqual(await readdir(foreignOut), []);
+
+    await foreign.run();
+    assert.deepEqual(effects, ["foreign action", "assertion"]);
+    assert.deepEqual(foreignAdapter.applied, ["foreign setup"]);
+    const bundle = JSON.parse(await readFile(
+      path.join(foreignOut, "sample", "Scenario", foreignName.toLowerCase(), "bundle.json"),
+      "utf8",
+    ));
+    assert.equal(bundle.title, foreignName);
+    assert.equal(bundle.steps[1].label, "foreign action");
+  });
+}
+
 test("a failed batch retains reservations for entries not yet executed", async () => {
   const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));
   const adapter = new CollisionRecordingBuilder();

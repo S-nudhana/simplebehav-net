@@ -122,6 +122,10 @@ export class ThenToken {
     return this;
   }
 
+  belongsTo(runner: ScenarioRunner): boolean {
+    return this.runner === runner;
+  }
+
   run(): Promise<void> {
     return this.runner.execute(this.assertions);
   }
@@ -333,9 +337,14 @@ class SpecState {
     const paths = ArtifactEmitter.reserve(outDir, suite, titles);
 
     for (let i = 0; i < entries.length; i++) {
-      const token = new GivenToken(new ScenarioRunner(outDir, suite, titles[i], adapter, paths[i]));
+      const runner = new ScenarioRunner(outDir, suite, titles[i], adapter, paths[i]);
+      const token = new GivenToken(runner);
       const configured = configureScenario ? configureScenario(token) : token;
-      await entries[i].build(configured).run();
+      const result = entries[i].build(configured);
+      if (!(result instanceof ThenToken) || !result.belongsTo(runner)) {
+        throw new Error("[simplebehav] Scenario build must return a token from the provided scenario.");
+      }
+      await result.run();
     }
   }
 

@@ -30,6 +30,7 @@ export class PlaywrightSetupContext implements SetupContext {
   }
 
   async applyToPage(): Promise<void> {
+    /** Do not call this method again on the same context until the previous call settles. */
     while (this.scripts.length > 0) {
       await this.page.addInitScript(this.scripts[0]);
       this.scripts.shift();

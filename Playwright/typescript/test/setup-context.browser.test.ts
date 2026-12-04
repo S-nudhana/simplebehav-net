@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chromium } from "playwright";
-import { PlaywrightBuilder, type PlaywrightSetup } from "../src/index.ts";
+import { chromium, type Page } from "playwright";
+import { PlaywrightBuilder, PlaywrightSetupContext, type PlaywrightSetup } from "../src/index.ts";
 
 test("repeated setup applications register only newly queued scripts and routes", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -75,4 +75,37 @@ test("repeated setup applications register only newly queued scripts and routes"
     await page.close();
     await browser.close();
   }
+});
+
+test("partial failure retries the failed script without registering successful scripts again", async () => {
+  const scriptA = "window.a = true";
+  const scriptB = "window.b = true";
+  const attempts: string[] = [];
+  const registeredScripts: string[] = [];
+  const failure = new Error("Script registration failed.");
+  let failScriptB = true;
+  const page = {
+    async addInitScript(script: string) {
+      attempts.push(script);
+      if (script === scriptB && failScriptB) {
+        failScriptB = false;
+        throw failure;
+      }
+      registeredScripts.push(script);
+    },
+  } as Page;
+  const context = new PlaywrightSetupContext(page);
+  context.addInitScript(scriptA);
+  context.addInitScript(scriptB);
+
+  await assert.rejects(context.applyToPage(), (error) => error === failure);
+  assert.deepEqual(attempts, [scriptA, scriptB]);
+  assert.deepEqual(registeredScripts, [scriptA]);
+
+  await context.applyToPage();
+  assert.deepEqual(attempts, [scriptA, scriptB, scriptB]);
+  assert.deepEqual(registeredScripts, [scriptA, scriptB]);
+
+  await context.applyToPage();
+  assert.deepEqual(attempts, [scriptA, scriptB, scriptB]);
 });

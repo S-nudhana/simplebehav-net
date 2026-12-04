@@ -99,6 +99,37 @@ public class ArtifactTests
         Directory.Delete(tmp, recursive: true);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task EmitAsync_RelativeOutput_PreservesReturnedPathAndRejectsAbsoluteAlias(bool useDotPrefix)
+    {
+        var relativeRoot = $"reports-{Guid.NewGuid():N}";
+        var output = useDotPrefix ? Path.Combine(".", relativeRoot) : relativeRoot;
+        var absoluteRoot = Path.GetFullPath(relativeRoot);
+        try
+        {
+            var emitter = new ArtifactEmitter("shared");
+            var dir = await emitter.EmitAsync(emitter.Build("fail"), output, ["Checkout"]);
+
+            Assert.That(dir, Is.EqualTo(Path.Combine(output, "Checkout", "shared")));
+            Assert.That(Path.IsPathRooted(dir), Is.False);
+            var bundlePath = Path.Combine(dir, "bundle.json");
+            var originalBundle = await File.ReadAllBytesAsync(bundlePath);
+            Assert.That(File.Exists(Path.Combine(dir, "cucumber.json")), Is.True);
+
+            var duplicate = new ArtifactEmitter("shared");
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await duplicate.EmitAsync(duplicate.Build("pass"), absoluteRoot, ["Checkout"]));
+
+            Assert.That(error!.Message, Does.Contain(Path.Combine(absoluteRoot, "Checkout", "shared")));
+            Assert.That(await File.ReadAllBytesAsync(bundlePath), Is.EqualTo(originalBundle));
+        }
+        finally
+        {
+            if (Directory.Exists(absoluteRoot)) Directory.Delete(absoluteRoot, recursive: true);
+        }
+    }
+
     [TestCase("Place order", "Place order")]
     [TestCase("Place order!", "Place order?")]
     public async Task EmitAsync_CollidingTitles_RejectsDuplicateAndPreservesFirstArtifacts(

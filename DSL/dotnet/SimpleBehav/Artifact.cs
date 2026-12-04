@@ -109,8 +109,14 @@ public sealed class ArtifactEmitter
     /// Writes bundle.json and cucumber.json to
     /// &lt;outDir&gt;/&lt;suite&gt;/&lt;scenario&gt;/ and returns the scenario directory.
     /// </summary>
-    public async Task<string> EmitAsync(ArtifactBundle bundle, string outDir, string[] suitePath) =>
-        await EmitClaimedAsync(bundle, ClaimPath(bundle.Title, outDir, suitePath), suitePath);
+    public async Task<string> EmitAsync(ArtifactBundle bundle, string outDir, string[] suitePath)
+    {
+        var dir = Path.Combine(outDir, Path.Combine(suitePath), ArtifactJson.Slug(bundle.Title));
+        var absoluteDir = Path.GetFullPath(dir);
+        ClaimPaths([bundle.Title], [absoluteDir]);
+        await EmitClaimedAsync(bundle, absoluteDir, suitePath);
+        return dir;
+    }
 
     internal static string ClaimPath(string title, string outDir, string[] suitePath) =>
         ClaimPaths([title], outDir, suitePath)[0];
@@ -119,6 +125,12 @@ public sealed class ArtifactEmitter
     {
         var paths = titles.Select(title =>
             Path.GetFullPath(Path.Combine(outDir, Path.Combine(suitePath), ArtifactJson.Slug(title)))).ToArray();
+        ClaimPaths(titles, paths);
+        return paths;
+    }
+
+    private static void ClaimPaths(IReadOnlyList<string> titles, string[] paths)
+    {
         lock (ClaimsLock)
         {
             var pending = new Dictionary<string, string>(ClaimedPaths.Comparer);
@@ -134,10 +146,9 @@ public sealed class ArtifactEmitter
             foreach (var claim in pending)
                 ClaimedPaths.Add(claim.Key, claim.Value);
         }
-        return paths;
     }
 
-    internal async Task<string> EmitClaimedAsync(ArtifactBundle bundle, string dir, string[] suitePath)
+    internal async Task EmitClaimedAsync(ArtifactBundle bundle, string dir, string[] suitePath)
     {
         Directory.CreateDirectory(dir);
 
@@ -145,7 +156,6 @@ public sealed class ArtifactEmitter
         await File.WriteAllTextAsync(Path.Combine(dir, "bundle.json"), json);
         await File.WriteAllTextAsync(Path.Combine(dir, "cucumber.json"),
             ToCucumberJson(bundle, suitePath, ArtifactJson.Slug(bundle.Title)));
-        return dir;
     }
 
     private static string ToCucumberJson(ArtifactBundle bundle, string[] suitePath, string slug)

@@ -240,16 +240,17 @@ class ArtifactEmitter {
     const pending = new Map<string, string>();
     const paths = titles.map((title) => {
       const claimedPath = path.resolve(path.join(outDir, ...suite, slug(title)));
-      const originalTitle = pending.get(claimedPath) ?? ArtifactEmitter.claimedPaths.get(claimedPath);
+      const claimKey = claimedPath.toLowerCase();
+      const originalTitle = pending.get(claimKey) ?? ArtifactEmitter.claimedPaths.get(claimKey);
       if (originalTitle !== undefined) {
         throw new Error(
           `[simplebehav] Scenario name collision: "${title}" conflicts with "${originalTitle}". Both resolve to artifact path "${claimedPath}". Use a unique scenario name or variant.`,
         );
       }
-      pending.set(claimedPath, title);
+      pending.set(claimKey, title);
       return claimedPath;
     });
-    for (const [claimedPath, title] of pending) ArtifactEmitter.claimedPaths.set(claimedPath, title);
+    for (const [claimKey, title] of pending) ArtifactEmitter.claimedPaths.set(claimKey, title);
     return paths;
   }
 

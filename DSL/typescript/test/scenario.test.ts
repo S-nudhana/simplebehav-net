@@ -173,6 +173,54 @@ for (const [firstTitle, duplicateTitle] of [
   });
 }
 
+for (const alias of ["suite", "output"]) {
+  for (const batch of [false, true]) {
+    test(`case-only ${alias} aliases reject ${batch ? "batch" : "standalone"} execution and preserve artifacts`, async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "simplebehav-case-collision-"));
+      const out = path.join(root, "Artifacts");
+      Spec.configure(new RecordingBuilder(), out, "sample");
+      Spec.suite = ["sample", "Checkout"];
+      Spec.configureScenario = undefined;
+      Spec.resolveVariant = undefined;
+      await recordedScenario("AddsItem", "first action").run();
+      const dir = path.join(out, "sample", "Checkout", "addsitem");
+      const files = [
+        path.join(dir, "bundle.json"),
+        path.join(dir, "cucumber.json"),
+        path.join(path.dirname(dir), "index.html"),
+        path.join(dir, "trace.zip"),
+      ];
+      await writeFile(files[3], "first trace");
+      const originalArtifacts = await Promise.all(files.map((file) => readFile(file)));
+      assert.deepEqual(await readdir(root), ["Artifacts"]);
+      assert.deepEqual(await readdir(path.join(out, "sample")), ["Checkout"]);
+
+      const duplicateOut = alias === "output" ? path.join(root, "artifacts") : out;
+      const duplicateSuite = ["sample", alias === "suite" ? "checkout" : "Checkout"];
+      const adapter = new CollisionRecordingBuilder();
+      const effects: string[] = [];
+      Spec.configure(adapter, duplicateOut, "sample");
+      Spec.suite = duplicateSuite;
+      const duplicatePath = path.resolve(duplicateOut, ...duplicateSuite, "addsitem");
+      await assert.rejects(
+        batch
+          ? Spec.runScenarios([{ name: "AddsItem", build: (token) => {
+            effects.push("build");
+            return batchScenario(token, "duplicate action", effects);
+          } }])
+          : recordedScenario("AddsItem", "duplicate action").run(),
+        {
+          message: `[simplebehav] Scenario name collision: "AddsItem" conflicts with "AddsItem". Both resolve to artifact path "${duplicatePath}". Use a unique scenario name or variant.`,
+        },
+      );
+      assert.deepEqual(adapter.calls, []);
+      assert.deepEqual(effects, []);
+      assert.deepEqual(await Promise.all(files.map((file) => readFile(file))), originalArtifacts);
+      assert.deepEqual(await findBundles(out), [path.join(dir, "bundle.json")]);
+    });
+  }
+}
+
 for (const failure of ["context", "action"]) {
   test(`a first scenario failing during ${failure} retains its artifact claim`, async () => {
     const out = await mkdtemp(path.join(tmpdir(), "simplebehav-"));

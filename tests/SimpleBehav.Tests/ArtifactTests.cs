@@ -130,6 +130,42 @@ public class ArtifactTests
         }
     }
 
+    [TestCase("suite")]
+    [TestCase("output")]
+    public async Task EmitAsync_CaseOnlyPathAliases_RejectsDuplicateAndPreservesFirstArtifacts(string alias)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        var output = Path.Combine(root, "Artifacts");
+        try
+        {
+            var first = new ArtifactEmitter("Place order");
+            var dir = await first.EmitAsync(first.Build("fail"), output, ["Checkout"]);
+            var bundlePath = Path.Combine(dir, "bundle.json");
+            var cucumberPath = Path.Combine(dir, "cucumber.json");
+            var originalBundle = await File.ReadAllBytesAsync(bundlePath);
+            var originalCucumber = await File.ReadAllBytesAsync(cucumberPath);
+            Assert.That(Directory.GetDirectories(root).Select(Path.GetFileName), Is.EqualTo(new[] { "Artifacts" }));
+            Assert.That(Directory.GetDirectories(output).Select(Path.GetFileName), Is.EqualTo(new[] { "Checkout" }));
+
+            var duplicateOutput = alias == "output" ? Path.Combine(root, "artifacts") : output;
+            var duplicateSuite = alias == "suite" ? "checkout" : "Checkout";
+            var duplicatePath = Path.GetFullPath(Path.Combine(duplicateOutput, duplicateSuite, "place-order"));
+            var duplicate = new ArtifactEmitter("Place order");
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await duplicate.EmitAsync(duplicate.Build("pass"), duplicateOutput, [duplicateSuite]));
+
+            Assert.That(error!.Message, Is.EqualTo(
+                $"[simplebehav] Scenario name collision: \"Place order\" conflicts with \"Place order\". " +
+                $"Both resolve to artifact path \"{duplicatePath}\". Use a unique scenario name or variant."));
+            Assert.That(await File.ReadAllBytesAsync(bundlePath), Is.EqualTo(originalBundle));
+            Assert.That(await File.ReadAllBytesAsync(cucumberPath), Is.EqualTo(originalCucumber));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task EmitAsync_RepeatedEmission_RejectsSameNormalizedPath(bool useRelativeAlias)

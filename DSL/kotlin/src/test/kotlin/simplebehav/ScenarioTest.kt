@@ -188,6 +188,41 @@ class ScenarioTest {
     }
 
     @Test
+    fun caseOnlyPathAliasesFailBeforeExecutionAndPreserveArtifacts() = runBlocking {
+        for (alias in listOf("suite", "output")) {
+            val root = Files.createTempDirectory("simplebehav-case-collision")
+            val out = root.resolve("Artifacts")
+            val first = ScenarioRunner(out.toString(), listOf("Checkout"), "Order placed", FailureRecordingBuilder())
+            first.setWhen("place order") { throw AssertionError("order rejected") }
+            assertFailsWith<AssertionError> { first.execute(emptyList()) }
+            val dir = out.resolve("Checkout/order-placed")
+            val original = listOf("bundle.json", "cucumber.json", "trace.zip").associateWith {
+                Files.readAllBytes(dir.resolve(it)).toList()
+            }
+            val originalReport = Files.readString(out.resolve("Checkout/index.html"))
+            assertEquals(listOf("Artifacts"), Files.list(root).use { it.map { path -> path.fileName.toString() }.toList() })
+            assertEquals(listOf("Checkout"), Files.list(out).use { it.map { path -> path.fileName.toString() }.toList() })
+
+            val duplicateOut = if (alias == "output") root.resolve("artifacts") else out
+            val duplicateSuite = if (alias == "suite") "checkout" else "Checkout"
+            val adapter = FailureRecordingBuilder()
+            val duplicate = ScenarioRunner(duplicateOut.toString(), listOf(duplicateSuite), "Order placed", adapter)
+            val failure = assertFailsWith<IllegalStateException> { duplicate.execute(emptyList()) }
+            val duplicatePath = duplicateOut.resolve(duplicateSuite).resolve("order-placed").toAbsolutePath().normalize()
+            assertEquals(
+                "[simplebehav] Scenario name collision: \"Order placed\" conflicts with \"Order placed\". " +
+                    "Both resolve to artifact path \"$duplicatePath\". Use a unique scenario name or variant.",
+                failure.message,
+            )
+            assertEquals(emptyList(), adapter.effects)
+            original.forEach { (name, bytes) ->
+                assertEquals(bytes, Files.readAllBytes(dir.resolve(name)).toList())
+            }
+            assertEquals(originalReport, Files.readString(out.resolve("Checkout/index.html")))
+        }
+    }
+
+    @Test
     fun artifactsLeftByPreviousProcessesDoNotCountAsDuplicateNames() {
         val out = Files.createTempDirectory("simplebehav-previous-run")
         val dir = Files.createDirectories(out.resolve("suite/order-placed"))

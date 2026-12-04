@@ -83,7 +83,7 @@ internal static class ArtifactJson
 public sealed class ArtifactEmitter
 {
     private static readonly Dictionary<string, string> ClaimedPaths =
-        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        new(StringComparer.OrdinalIgnoreCase);
     private static readonly object ClaimsLock = new();
 
     private readonly string _id = Guid.NewGuid().ToString();

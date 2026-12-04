@@ -45,7 +45,7 @@ private val artifactJson = Json {
 
 private val pretty = Json { prettyPrint = true }
 
-private val claimedArtifactPaths = mutableMapOf<Path, String>()
+private val claimedArtifactPaths = mutableMapOf<String, String>()
 
 internal object ArtifactPaths {
     fun slug(value: String): String {
@@ -72,14 +72,15 @@ internal object ArtifactPaths {
             suiteDir.resolve(slug(title)).toAbsolutePath().normalize()
         }
         synchronized(claimedArtifactPaths) {
-            val pending = LinkedHashMap<Path, String>()
+            val pending = LinkedHashMap<String, String>()
             paths.zip(titles).forEach { (path, title) ->
-                val previousTitle = pending[path] ?: claimedArtifactPaths[path]
+                val claimKey = path.toString().lowercase()
+                val previousTitle = pending[claimKey] ?: claimedArtifactPaths[claimKey]
                 check(previousTitle == null) {
                     "[simplebehav] Scenario name collision: \"$title\" conflicts with \"$previousTitle\". " +
                         "Both resolve to artifact path \"$path\". Use a unique scenario name or variant."
                 }
-                pending[path] = title
+                pending[claimKey] = title
             }
             claimedArtifactPaths.putAll(pending)
         }

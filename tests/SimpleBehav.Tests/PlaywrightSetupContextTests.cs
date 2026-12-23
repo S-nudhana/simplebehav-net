@@ -91,14 +91,47 @@ public class PlaywrightSetupContextTests
         Assert.That(registrations.Attempts, Is.EqualTo(new[] { scriptA, scriptB, scriptB }));
     }
 
+    [Test]
+    public async Task RetryAfterRouteFailureDoesNotReplayEarlierRegistrations()
+    {
+        const string script = "window.ready = true";
+        var page = DispatchProxy.Create<IPage, ScriptRegistrationPage>();
+        var registrations = (ScriptRegistrationPage)(object)page;
+        registrations.FailOnceOnRoute = "**/b";
+        var context = new SetupContext(page);
+        context.AddInitScript(script);
+        context.MockRoute("**/a", _ => Task.CompletedTask);
+        context.MockRoute("**/b", _ => Task.CompletedTask);
+
+        Assert.ThrowsAsync<InvalidOperationException>(() => context.ApplyAsync());
+        Assert.That(registrations.Attempts, Is.EqualTo(new[] { script, "**/a", "**/b" }));
+
+        context.MockRoute("**/c", _ => Task.CompletedTask);
+        await context.ApplyAsync();
+        await context.ApplyAsync();
+        Assert.That(registrations.Attempts, Is.EqualTo(new[] { script, "**/a", "**/b", "**/b", "**/c" }));
+    }
+
     public class ScriptRegistrationPage : DispatchProxy
     {
         public List<string> Attempts { get; } = [];
         public List<string> RegisteredScripts { get; } = [];
         public string? FailOnceOnScript { get; set; }
+        public string? FailOnceOnRoute { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == nameof(IPage.RouteAsync))
+            {
+                var route = (string)args![0]!;
+                Attempts.Add(route);
+                if (route == FailOnceOnRoute)
+                {
+                    FailOnceOnRoute = null;
+                    return Task.FromException<IAsyncDisposable>(new InvalidOperationException("Route registration failed."));
+                }
+                return Task.FromResult<IAsyncDisposable>(null!);
+            }
             if (targetMethod?.Name != nameof(IPage.AddInitScriptAsync))
                 throw new NotSupportedException(targetMethod?.Name);
 

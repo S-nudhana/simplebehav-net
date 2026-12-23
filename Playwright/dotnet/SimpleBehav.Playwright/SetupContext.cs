@@ -9,32 +9,34 @@ namespace SimpleBehav;
 public sealed class SetupContext : ISetupContext
 {
     private readonly IPage _page;
-    private readonly Queue<(string Pattern, Func<IRoute, Task> Handler)> _routeHandlers = new();
-    private readonly Queue<string> _initScripts = new();
+    private readonly List<(string Pattern, Func<IRoute, Task> Handler)> _routeHandlers = new();
+    private readonly List<string> _initScripts = new();
+    private int _nextRoute;
+    private int _nextScript;
 
     public SetupContext(IPage page) => _page = page;
 
     public IPage Page => _page;
 
     public void MockRoute(string pattern, Func<IRoute, Task> handler) =>
-        _routeHandlers.Enqueue((pattern, handler));
+        _routeHandlers.Add((pattern, handler));
 
     public void AddInitScript(string script) =>
-        _initScripts.Enqueue(script);
+        _initScripts.Add(script);
 
     public async Task ApplyAsync()
     {
-        while (_initScripts.Count > 0)
+        while (_nextScript < _initScripts.Count)
         {
-            await _page.AddInitScriptAsync(_initScripts.Peek());
-            _initScripts.Dequeue();
+            await _page.AddInitScriptAsync(_initScripts[_nextScript]);
+            _nextScript++;
         }
 
-        while (_routeHandlers.Count > 0)
+        while (_nextRoute < _routeHandlers.Count)
         {
-            var (pattern, handler) = _routeHandlers.Peek();
-            await _page.RouteAsync(pattern, route => handler(route));
-            _routeHandlers.Dequeue();
+            var (pattern, handler) = _routeHandlers[_nextRoute];
+            await _page.RouteAsync(pattern, handler);
+            _nextRoute++;
         }
     }
 }

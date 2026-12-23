@@ -42,4 +42,34 @@ class PlaywrightSetupContextRetryTest {
         context.applyToPage()
         assertEquals(listOf(scriptA, scriptB, scriptB), attempts)
     }
+
+    @Test
+    fun retriesFailedRouteWithoutReplayingEarlierRegistrations() {
+        val script = "window.ready = true"
+        val attempts = mutableListOf<String>()
+        val failure = IllegalStateException("Route registration failed.")
+        var fail = true
+        val page = Proxy.newProxyInstance(Page::class.java.classLoader, arrayOf(Page::class.java)) { _, method, args ->
+            if (method.name != "route" && method.name != "addInitScript") throw UnsupportedOperationException(method.name)
+            val entry = args!![0] as String
+            attempts += entry
+            if (entry == "**/b" && fail) {
+                fail = false
+                throw failure
+            }
+            null
+        } as Page
+        val context = PlaywrightSetupContext(page)
+        context.addInitScript(script)
+        context.mockRoute("**/a") {}
+        context.mockRoute("**/b") {}
+
+        assertSame(failure, assertThrows(IllegalStateException::class.java) { context.applyToPage() })
+        assertEquals(listOf(script, "**/a", "**/b"), attempts)
+
+        context.mockRoute("**/c") {}
+        context.applyToPage()
+        context.applyToPage()
+        assertEquals(listOf(script, "**/a", "**/b", "**/b", "**/c"), attempts)
+    }
 }

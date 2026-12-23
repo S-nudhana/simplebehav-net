@@ -18,6 +18,8 @@ const require = createRequire(import.meta.url);
 export class PlaywrightSetupContext implements SetupContext {
   private readonly routes: Array<[string, (route: Route) => Promise<void> | void]> = [];
   private readonly scripts: string[] = [];
+  private nextRoute = 0;
+  private nextScript = 0;
 
   constructor(readonly page: Page) {}
 
@@ -31,14 +33,14 @@ export class PlaywrightSetupContext implements SetupContext {
 
   async applyToPage(): Promise<void> {
     /** Do not call this method again on the same context until the previous call settles. */
-    while (this.scripts.length > 0) {
-      await this.page.addInitScript(this.scripts[0]);
-      this.scripts.shift();
+    while (this.nextScript < this.scripts.length) {
+      await this.page.addInitScript(this.scripts[this.nextScript]);
+      this.nextScript++;
     }
-    while (this.routes.length > 0) {
-      const [pattern, handler] = this.routes[0];
+    while (this.nextRoute < this.routes.length) {
+      const [pattern, handler] = this.routes[this.nextRoute];
       await this.page.route(pattern, handler);
-      this.routes.shift();
+      this.nextRoute++;
     }
   }
 }

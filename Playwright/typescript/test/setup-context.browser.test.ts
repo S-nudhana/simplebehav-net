@@ -3,7 +3,7 @@ import test from "node:test";
 import { chromium, type Page } from "playwright";
 import { PlaywrightBuilder, PlaywrightSetupContext, type PlaywrightSetup } from "../src/index.ts";
 
-test("repeated setup applications register only newly queued scripts and routes", async () => {
+test("repeated setup applications register only newly added scripts and routes", async () => {
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
   try {
@@ -108,4 +108,32 @@ test("partial failure retries the failed script without registering successful s
 
   await context.applyToPage();
   assert.deepEqual(attempts, [scriptA, scriptB, scriptB]);
+});
+
+test("route registration resumes at the failed route without replaying earlier registrations", async () => {
+  const attempts: string[] = [];
+  const failure = new Error("Route registration failed.");
+  let fail = true;
+  const page = {
+    async addInitScript(script: string) { attempts.push(script); },
+    async route(pattern: string) {
+      attempts.push(pattern);
+      if (pattern === "**/b" && fail) {
+        fail = false;
+        throw failure;
+      }
+    },
+  } as Page;
+  const context = new PlaywrightSetupContext(page);
+  context.addInitScript("window.ready = true");
+  context.mockRoute("**/a", () => {});
+  context.mockRoute("**/b", () => {});
+
+  await assert.rejects(context.applyToPage(), (error) => error === failure);
+  assert.deepEqual(attempts, ["window.ready = true", "**/a", "**/b"]);
+
+  context.mockRoute("**/c", () => {});
+  await context.applyToPage();
+  await context.applyToPage();
+  assert.deepEqual(attempts, ["window.ready = true", "**/a", "**/b", "**/b", "**/c"]);
 });
